@@ -3,6 +3,10 @@ package org.moqui.rules
 import javax.cache.Cache
 import jakarta.transaction.Status
 import jakarta.transaction.Synchronization
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ScheduledThreadPoolExecutor
+import java.util.function.Supplier
 import org.moqui.context.ExecutionContext
 import org.moqui.context.ExecutionContextFactory
 import org.moqui.context.TransactionFacade
@@ -21,7 +25,37 @@ class RuleSets {
     private long allGeneration = 0L
     private final Map<String, Long> generations = new HashMap<>()
 
+    /** Halts a decision that runs past BuiltRuleSet.TIME_LIMIT_MS. Made by the first decision, shut down by destroy(). Guarded by this. */
+    private ScheduledThreadPoolExecutor timer = null
+
     RuleSets(ExecutionContextFactory ecf) { this.ecf = ecf }
+
+    /** This instance's halt timer, made on first use (again after destroy). */
+    synchronized ScheduledExecutorService haltTimer() {
+        if (timer == null || timer.isShutdown()) timer = makeHaltTimer()
+        return timer
+    }
+
+    /**
+     * Called when Moqui stops (RulesToolFactory.destroy): ends the halt timer, so a restart leaves no thread holding the old
+     * component classloader. A decision under way stays bounded: its queued halt still runs, then the thread ends.
+     */
+    synchronized void destroy() {
+        timer?.shutdown()
+        timer = null
+    }
+
+    private static ScheduledThreadPoolExecutor makeHaltTimer() {
+        ScheduledThreadPoolExecutor halts = new ScheduledThreadPoolExecutor(1, { Runnable runnable ->
+            Thread thread = Executors.defaultThreadFactory().newThread(runnable)
+            thread.setName("moqui-rules-halt")
+            thread.setDaemon(true)
+            return thread
+        } as java.util.concurrent.ThreadFactory)
+        // a decision cancels its halt when it ends; drop the task at once instead of keeping its session for the full limit
+        halts.setRemoveOnCancelPolicy(true)
+        return halts
+    }
 
     BuiltRuleSet builtRuleSet(String ruleSetId) {
         BuiltRuleSet built = cache().get(ruleSetId)
@@ -43,7 +77,7 @@ class RuleSets {
 
     /** Build a decision from its rows. Protected so a spec can stand in for a slow build. */
     protected BuiltRuleSet buildNow(String ruleSetId) {
-        return new RuleSetBuilder(ecf.getExecutionContext(), ruleSetId).build()
+        return new RuleSetBuilder(ecf.getExecutionContext(), ruleSetId, this.&haltTimer as Supplier<ScheduledExecutorService>).build()
     }
 
     private List<Long> generationOf(String ruleSetId) {

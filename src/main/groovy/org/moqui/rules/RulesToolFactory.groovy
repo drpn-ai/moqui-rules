@@ -14,4 +14,8 @@ class RulesToolFactory implements ToolFactory<RuleSets> {
 
     @Override
     RuleSets getInstance(Object... parameters) { return ruleSets }
+
+    /** Ends the decisions' halt timer when Moqui stops. */
+    @Override
+    void destroy() { ruleSets?.destroy() }
 }

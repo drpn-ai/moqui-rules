@@ -3,6 +3,9 @@ import org.moqui.context.ExecutionContext
 import org.moqui.Moqui
 import org.moqui.rules.RuleSets
 
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.TimeUnit
+
 class ComponentBootTests extends Specification {
     @Shared ExecutionContext ec
 
@@ -25,5 +28,23 @@ class ComponentBootTests extends Specification {
         ruleSets != null
         builtRuleSets.every { it != null }
         builtRuleSetIds.containsAll(["SWITCH_ON_A_JOB", "HAS_DIGITAL_GOOD"])
+    }
+
+    def "the decisions' halt timer ends when Moqui destroys the tool, and the next decision gets a new one"() {
+        given:
+        RuleSets ruleSets = ec.getTool("Rules", RuleSets)
+        ScheduledExecutorService running = ruleSets.haltTimer()
+
+        when: "Moqui stops the tool"
+        ec.factory.getToolFactory("Rules").destroy()
+
+        then: "its timer thread ends, so a restart leaves none behind"
+        running.isShutdown()
+        running.awaitTermination(5, TimeUnit.SECONDS)
+
+        and: "a decision after that is still bounded, by a new timer"
+        ScheduledExecutorService next = ruleSets.haltTimer()
+        !next.is(running)
+        !next.isShutdown()
     }
 }

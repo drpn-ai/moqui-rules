@@ -19,6 +19,9 @@ import org.kie.api.prototype.PrototypeFact
 import org.kie.api.prototype.PrototypeFactInstance
 import org.moqui.context.ExecutionContext
 
+import java.util.concurrent.ScheduledExecutorService
+import java.util.function.Supplier
+
 class RuleSetBuilder {
     final ExecutionContext ec
     final String ruleSetId
@@ -26,9 +29,12 @@ class RuleSetBuilder {
     List<String> directFactTypeIds = []
     final Global<List> matches = DSL.globalOf(List.class, "org.moqui.rules", BuiltRuleSet.MATCHES_GLOBAL)
 
-    RuleSetBuilder(ExecutionContext ec, String ruleSetId) {
+    final Supplier<ScheduledExecutorService> haltTimer
+
+    RuleSetBuilder(ExecutionContext ec, String ruleSetId, Supplier<ScheduledExecutorService> haltTimer) {
         this.ec = ec
         this.ruleSetId = ruleSetId
+        this.haltTimer = haltTimer
     }
 
     BuiltRuleSet build() {
@@ -41,7 +47,7 @@ class RuleSetBuilder {
         List<Map> rules = ec.entity.find("rules.RuleSetRule").condition("ruleSetId", ruleSetId)
                 .useCache(false).disableAuthz().listMaster("default")
         for (Map rule in rules) model.addRule(buildRule(rule))
-        return new BuiltRuleSet(ruleSetId, KieBaseBuilder.createKieBaseFromModel(model), prototypes, directFactTypeIds, rules.size())
+        return new BuiltRuleSet(ruleSetId, KieBaseBuilder.createKieBaseFromModel(model), prototypes, directFactTypeIds, rules.size(), haltTimer)
     }
 
     private Rule buildRule(Map rule) {

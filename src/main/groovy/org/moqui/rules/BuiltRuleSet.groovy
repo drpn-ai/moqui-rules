@@ -1,11 +1,11 @@
 package org.moqui.rules
 
 import groovy.transform.CompileStatic
-import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.ScheduledFuture
-import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.function.Supplier
 import org.kie.api.KieBase
 import org.kie.api.prototype.PrototypeFact
 import org.kie.api.prototype.PrototypeFactInstance
@@ -21,20 +21,22 @@ class BuiltRuleSet {
     static final int RULE_FIRINGS_PER_FACT = 20
     static final long TIME_LIMIT_MS = 30_000L
 
-    private static final ScheduledThreadPoolExecutor haltTimer = makeHaltTimer()
-
     final String ruleSetId
     final KieBase kieBase
     final Map<String, PrototypeFact> prototypes
     final List<String> directFactTypeIds
     final int ruleCount
+    /** The halt timer of the RuleSets that built this decision (RuleSets.haltTimer), which it shuts down when Moqui stops. */
+    private final Supplier<ScheduledExecutorService> haltTimer
 
-    BuiltRuleSet(String ruleSetId, KieBase kieBase, Map<String, PrototypeFact> prototypes, List<String> directFactTypeIds, int ruleCount) {
+    BuiltRuleSet(String ruleSetId, KieBase kieBase, Map<String, PrototypeFact> prototypes, List<String> directFactTypeIds, int ruleCount,
+            Supplier<ScheduledExecutorService> haltTimer) {
         this.ruleSetId = ruleSetId
         this.kieBase = kieBase
         this.prototypes = prototypes
         this.directFactTypeIds = directFactTypeIds
         this.ruleCount = ruleCount
+        this.haltTimer = haltTimer
     }
 
     static int ruleFiringCap(int factCount, int ruleCount) {
@@ -66,7 +68,7 @@ class BuiltRuleSet {
                 }
                 session.insert(factInstance)
             }
-            haltTask = haltTimer.schedule({ timedOut.set(true); session.halt() } as Runnable, TIME_LIMIT_MS, TimeUnit.MILLISECONDS)
+            haltTask = haltTimer.get().schedule({ timedOut.set(true); session.halt() } as Runnable, TIME_LIMIT_MS, TimeUnit.MILLISECONDS)
             int firedCount = session.fireAllRules(firingCap)
             haltTask.cancel(false)
             if (timedOut.get()) {
@@ -129,16 +131,5 @@ class BuiltRuleSet {
         List<Map> matchedRules = matches.sort(false) { a, b -> (b.priority <=> a.priority) ?: (a.ruleName <=> b.ruleName) }
         List<String> outcomeIds = matchedRules*.outcomeId.findAll { it != null }.unique()
         return [matchedRules: matchedRules, outcomes: firstMatchOnly ? outcomeIds.take(1) : outcomeIds]
-    }
-
-    private static ScheduledThreadPoolExecutor makeHaltTimer() {
-        ScheduledThreadPoolExecutor timer = new ScheduledThreadPoolExecutor(1, { Runnable runnable ->
-            Thread thread = Executors.defaultThreadFactory().newThread(runnable)
-            thread.setName("moqui-rules-halt")
-            thread.setDaemon(true)
-            return thread
-        } as java.util.concurrent.ThreadFactory)
-        timer.setRemoveOnCancelPolicy(true)
-        return timer
     }
 }
