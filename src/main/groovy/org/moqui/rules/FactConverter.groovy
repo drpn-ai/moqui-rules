@@ -25,6 +25,14 @@ import java.util.regex.Pattern
 class FactConverter {
     private static final Pattern NUMBER_TEXT = Pattern.compile(/[+-]?(\d+(\.\d*)?|\.\d+)/)
     private static final BigDecimal LONG_MAX = BigDecimal.valueOf(Long.MAX_VALUE)
+    /**
+     * Digits a number may have before its point, places after it (trailing zeros aside) and characters of text, to be read
+     * at all: 1E999999999 written out is a billion digits, stripping 100E2147483647's zeros overflows an int scale, and a
+     * multi-MB digit string costs minutes to parse. Wide enough for every Long and any amount a record carries.
+     */
+    static final int MAX_DIGITS = 100
+    /** The same bound on a number that arrives already parsed: 10^100 needs 333 bits. */
+    private static final int MAX_BITS = 333
     private static final List<String> SINGLE_VALUE_TYPES = Collections.unmodifiableList(["String", "Long", "BigDecimal", "Boolean", "Timestamp"])
     /** Marks a value that does not fit its type; never leaves this class. */
     private static final Object NO_FIT = new Object()
@@ -60,17 +68,18 @@ class FactConverter {
     /** The converted value, or NO_FIT when the value does not fit typeName. Same branches as convertValue states. */
     private static Object convertOrNoFit(ExecutionContext ec, String typeName, Object value) {
         if (value == null) return null
-        // a number value always goes through its text, as it always did, so a number with no decimal form still fails here
-        BigDecimal valueNumber = value instanceof Number ? new BigDecimal(textOf(value)) : null
+        // a number value is read once, bounded: one with no decimal form (NaN, Infinity) or past MAX_DIGITS fits only text
+        BigDecimal valueNumber = value instanceof Number ? numberOf(value) : null
+        if (value instanceof Number && valueNumber == null) return typeName == "String" ? textOf(value) : NO_FIT
 
         if (typeName == "String") return textOf(value)
         if (typeName == "Long") {
-            BigDecimal number = valueNumber != null ? valueNumber : numberOfText(textOf(value).trim())
+            BigDecimal number = valueNumber != null ? valueNumber : numberOf(value)
             if (number == null || number.stripTrailingZeros().scale() > 0 || number.abs().compareTo(LONG_MAX) > 0) return NO_FIT
             return Long.valueOf(number.longValue())
         }
         if (typeName == "BigDecimal") {
-            BigDecimal number = valueNumber != null ? valueNumber : numberOfText(textOf(value).trim())
+            BigDecimal number = valueNumber != null ? valueNumber : numberOf(value)
             return number != null ? number : NO_FIT
         }
         if (typeName == "Boolean") {
@@ -86,8 +95,36 @@ class FactConverter {
         return parsed != null ? parsed : NO_FIT
     }
 
-    private static BigDecimal numberOfText(String text) {
-        return NUMBER_TEXT.matcher(text).matches() ? new BigDecimal(text) : null
+    /**
+     * value as a number: a Number, or text of digits with one optional sign and point. Null when it is neither, NaN or
+     * Infinity, or past MAX_DIGITS (text, digits before the point, places after it), never an exception. Its scale is kept
+     * as written unless that alone is past MAX_DIGITS (0E-999999999), when it comes back as its plain value.
+     */
+    static BigDecimal numberOf(Object value) {
+        BigDecimal number
+        if (value instanceof BigDecimal) {
+            number = ((BigDecimal) value).unscaledValue().bitLength() > MAX_BITS ? null : (BigDecimal) value
+        } else if (value instanceof BigInteger) {
+            number = ((BigInteger) value).bitLength() > MAX_BITS ? null : new BigDecimal((BigInteger) value)
+        } else {
+            String text = value instanceof Number ? textOf(value) : (value == null ? "" : textOf(value).trim())
+            if (text.length() > MAX_DIGITS) return null
+            if (!(value instanceof Number) && !NUMBER_TEXT.matcher(text).matches()) return null
+            try {
+                number = new BigDecimal(text)
+            } catch (NumberFormatException ignored) {
+                return null
+            }
+        }
+        if (number == null) return null
+        BigDecimal stripped
+        try {
+            stripped = number.stripTrailingZeros()
+        } catch (ArithmeticException ignored) {
+            return null
+        }
+        if ((long) stripped.precision() - (long) stripped.scale() > MAX_DIGITS || stripped.scale() > MAX_DIGITS) return null
+        return Math.abs((long) number.scale()) <= MAX_DIGITS ? number : new BigDecimal(stripped.toPlainString())
     }
 
     /** The string form Groovy gives value.toString(): the plain one for strings, numbers, yes/no and dates, Groovy's for the rest (a map shows as [a:1]). */
